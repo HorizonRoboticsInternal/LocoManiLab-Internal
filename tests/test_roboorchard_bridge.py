@@ -67,3 +67,13 @@ def test_saved_archive_is_materialized_without_modifying_job(tmp_path):
     assert (source / 'robo_orchard_lab/__init__.py').read_bytes() == b'# saved source'
     assert saved_source(job, tmp_path / 'runtime') == source
     assert list(job.iterdir()) == [archive] and archive.read_bytes() == original
+
+
+def test_v2_uses_reference_server_and_declares_controller(ctx, tmp_path):
+    from locomanilab.registry import build_plugin
+    ctx.repos["roboorchard"] = str(tmp_path)
+    plugin = build_plugin("roboorchard", ctx, dry_run=True)
+    server = plugin._sim_server(stage="eval", backend="holomotion_v2", prompt="lift",
+                                port=5550, run_dir="saved-job")
+    assert "--controller holomotion_v2" in server.argv[2]
+    assert server.inference_rate == 3.125

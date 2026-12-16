@@ -199,3 +199,14 @@ def test_preflight_refuses_conflicting_selection_before_any_probe(preflight, mon
         preflight.main()
     assert error.value.code == 2
     assert match in capsys.readouterr().err
+
+
+def test_hmv2_doctor_requires_both_controller_files(local_sources, tmp_path):
+    from locomanilab.runtime.hmv2 import description, DEX3
+    manifest = tmp_path / "policy.yaml"
+    manifest.write_text(description(DEX3).with_name("policy.yaml").read_text())
+    options = dict(backend="holomotion_v2", policy_config=str(manifest))
+    (tmp_path / "model_10000.onnx").touch()
+    assert not sim.detect(local_sources, **options).ok
+    (tmp_path / "robot.urdf").touch()
+    assert sim.detect(local_sources, **options).ok

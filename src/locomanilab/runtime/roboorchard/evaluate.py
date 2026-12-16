@@ -60,11 +60,18 @@ def load_config(path):
         raise ValueError('Selected checkpoint is missing')
     import yaml
     policy = yaml.safe_load(Path(cfg['policy_config']).read_text())
-    policy['models_dir'] = str(resolve(policy['models_dir'], Path(cfg['policy_config']).parent))
-    if not Path(policy['models_dir']).is_dir():
-        raise ValueError('Missing controller model directory')
-    if Path(cfg['output']).is_relative_to(policy['models_dir']) or Path(policy['models_dir']).is_relative_to(cfg['output']):
-        raise ValueError('Output overlaps controller models')
+    v2 = policy.get('controller') == 'holomotion_v2'
+    cfg['backend'] = 'holomotion_v2' if v2 else 'holomotion'
+    if v2:
+        from locomanilab.runtime.hmv2 import check_manifest
+        check_manifest(policy)
+    for key in (('model', 'urdf') if v2 else ('models_dir',)):
+        resource = resolve(policy[key], Path(cfg['policy_config']).parent)
+        if not (resource.is_file() if v2 else resource.is_dir()):
+            raise ValueError(f'Missing controller resource {resource}')
+        if Path(cfg['output']).is_relative_to(resource) or resource.is_relative_to(cfg['output']):
+            raise ValueError('Output overlaps controller models')
+        policy[key] = str(resource)
     cfg['resolved_policy'] = policy
     tasks = load_tasks()
     names = cfg.get('tasks')
@@ -143,7 +150,7 @@ def stop(process):
 
 def task_command(cfg, task, port, output):
     cmd = [cfg['sim_python'], str(script_path('sim_client.py')),
-           '--backend', 'holomotion', '--robot', 'G1Revo2',
+           '--backend', cfg.get('backend', 'holomotion'), '--robot', 'G1Revo2',
            '--policy-config', cfg['policy_config'], '--inference-backend', 'onnx-cpu',
            '--control-freq', '50', '--inference-rate', '3.125', '--host', '127.0.0.1', '--port', str(port),
            '--env', task.env, '--scene-id', str(task.scene_id), '--prompt', task.prompt,
@@ -211,6 +218,8 @@ def run(cfg):
         command = [cfg['model_python'], str(script_path('roboorchard/server.py')),
                    '--repo', cfg['roboorchard_repo'], '--job', cfg['job'], '--checkpoint', cfg['checkpoint'],
                    '--runtime-root', str(runtime / 'model'), '--port', str(port), '--seed', str(cfg['seed'])]
+        if cfg['backend'] == 'holomotion_v2':
+            command.extend(['--controller', cfg['backend']])
         with (output / 'model.log').open('w') as log:
             model = subprocess.Popen(command, env=model_env, cwd=runtime, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + cfg['startup_timeout']

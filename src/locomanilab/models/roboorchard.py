@@ -5,8 +5,8 @@ from locomanilab.plugin import ModelPlugin, SimServer, StageResult, register
 @register('roboorchard')
 class RoboOrchardPlugin(ModelPlugin):
     def _sim_server(self, *, stage, prompt, port, backend='holomotion', run_dir=None, **opts):
-        if stage != 'eval' or backend != 'holomotion':
-            return StageResult(ok=False, message='RoboOrchard currently requires eval --backend holomotion')
+        if stage != 'eval' or backend not in ('holomotion', 'holomotion_v2'):
+            return StageResult(ok=False, message='RoboOrchard currently requires eval --backend holomotion or holomotion_v2')
         from locomanilab.runtime import script_path
         job = self.ctx.input_path(run_dir) if run_dir else self.ctx.path('roboorchard_job')
         if job is None:
@@ -20,6 +20,8 @@ class RoboOrchardPlugin(ModelPlugin):
         runtime = self.ctx.path('roboorchard_runtime', 'runs/roboorchard/runtime')
         cmd = ['python', str(script_path('roboorchard/server.py')), '--repo', str(repo), '--job', str(job),
                '--runtime-root', str(runtime), '--port', str(port)]
+        if backend == 'holomotion_v2':
+            cmd.extend(['--controller', backend])
         if checkpoint:
             cmd.extend(["--checkpoint", str(checkpoint)])
         return SimServer(self.server_argv(cmd, cwd=repo), repo, prompt=prompt, inference_rate=3.125)

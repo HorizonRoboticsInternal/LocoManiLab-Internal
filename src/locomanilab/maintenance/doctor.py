@@ -25,8 +25,8 @@ def controller_manifest(ctx: Context, *, backend: str | None = None,
                         policy_config: str | Path | None = None) -> Path | None:
     """Resolve a selected manifest without requiring its local resources to exist."""
     selected_backend = backend or "sonic"
-    if selected_backend not in {"sonic", "amo", "heft", "scalebfm", "almi"}:
-        raise ConfigError(f"unknown backend {selected_backend!r}; choose sonic, amo, heft, scalebfm, or almi")
+    if selected_backend not in {"sonic", "amo", "heft", "scalebfm", "almi", "holomotion", "holomotion_v2"}:
+        raise ConfigError(f"unknown backend {selected_backend!r}; choose sonic, amo, heft, scalebfm, almi, holomotion or holomotion_v2")
     if sonic_ckpt is not None:
         if policy_config is not None:
             raise ConfigError("pass either --sonic-ckpt or --policy-config, not both")

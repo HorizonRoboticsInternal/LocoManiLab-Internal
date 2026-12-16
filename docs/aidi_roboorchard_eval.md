@@ -2,8 +2,10 @@
 
 执行链为 RoboOrchard `submit_locomanilab_eval.py` → 打包的 LocoManiLab
 `runtime/roboorchard/evaluate.py` → 原生 RoboOrchard 模型服务 + LocoManiLab
-sim client。controller 为 `HolomotionV14Backend`，机器人为 `G1Revo2`。
+sim client。默认 controller 为 `HolomotionV14Backend`，机器人为 `G1Revo2`。
 不依赖 SIMPLE evaluator，也不改变 VLA/action contract。
+
+V2 评测使用同一 Revo2 服务。请将 policy_config 指向 [HoloMotion V2 清单](holomotion_v2.md)，并在远端 models 目录下提供 model_10000.onnx 和配套的 robot.urdf。
 
 ## 本地生成提交包
 

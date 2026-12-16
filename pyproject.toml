@@ -36,7 +36,7 @@ where = ["src"]
 include = ["locomanilab*"]
 
 [tool.setuptools.package-data]
-locomanilab = ["configs/*.yaml", "runtime/*.yaml", "benchmark/*.yaml"]
+locomanilab = ["configs/*.yaml", "runtime/*.yaml", "runtime/hmv2/*.urdf", "runtime/hmv2/*.yaml", "benchmark/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -180,7 +180,7 @@ def eval_(
                                 help="pi05: openpi TrainConfig name matching the checkpoint and dataset. "
                                      "Use the same recipe as conversion and training."),
     backend: str = typer.Option("sonic", "--backend",
-                                help='--sim: whole-body controller: sonic | amo | heft | scalebfm | almi | holomotion (evaluation only; as `lab collect --sim`). MUST be the backend the training data was collected through -- it fixes the action space (sonic=motion_token, heft/scalebfm=ref_qpos, amo=velocity_cmd, almi=twist_ee); a mismatch is caught on the first policy reply.'),
+                                help='--sim: whole-body controller: sonic | amo | heft | scalebfm | almi | holomotion | holomotion_v2 (evaluation only; as `lab collect --sim`). MUST be the backend the training data was collected through -- it fixes the action space (sonic=motion_token, heft/scalebfm=ref_qpos, amo=velocity_cmd, almi=twist_ee); a mismatch is caught on the first policy reply.'),
     robot: Optional[str] = typer.Option(None, "--robot",
                                 help="--sim: robosuite robot class. Default is the client's "
                                      "(G1FloatingBody). Datasets collected before the two G1 "
@@ -253,6 +253,15 @@ def eval_(
                 config_name=config_name)
     runs = plan_task_runs(typer_ctx, model, task, task_set, opts)
     for _, kw in runs:
+        if kw["backend"] == "holomotion_v2":
+            if not kw.get("policy_config"):
+                raise typer.BadParameter("holomotion_v2 requires --policy-config")
+            if model == "roboorchard":
+                if robot not in (None, "G1Revo2"):
+                    raise typer.BadParameter("The RoboOrchard server requires G1Revo2 (87D references)")
+                kw["robot"] = "G1Revo2"
+            if kw.get("inference_rate") not in (None, 3.125):
+                raise typer.BadParameter("holomotion_v2 requires --inference-rate 3.125")
         ckpt_name = kw.pop("sonic_ckpt")
         if ckpt_name is not None:
             kw["policy_config"] = _resolve_sonic_ckpt(ctx, ckpt_name, backend=kw["backend"],

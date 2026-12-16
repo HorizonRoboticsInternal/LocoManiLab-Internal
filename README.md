@@ -17,6 +17,8 @@
 
 [中文快速开始](docs/quickstart.zh-CN.md) · [Policy guides](policies/README.md) · [Data, assets & checkpoints](docs/hf_resources.md) · [Documentation](docs/README.md) · [Model status](docs/models.md) · [Development](CONTRIBUTING.md)
 
+[HoloMotion V2 evaluation with G1 Dex3 and Revo2 rot0](docs/holomotion_v2.md)
+
 > **Status:** the CPU sample-data workflow is the entry point. Model integrations are retained for research and have not all been revalidated end to end; see [model status](docs/models.md). LocoManiLab's own code is released under the [MIT License](LICENSE); dependencies, model weights, datasets, and simulator assets keep their own terms (see [third-party boundaries](docs/THIRD_PARTY.md)).
 
 LocoManiLab is a local workflow tool for humanoid policy research: **collect → prepare → convert → train → evaluate → deploy**.

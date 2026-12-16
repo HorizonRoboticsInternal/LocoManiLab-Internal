@@ -5,7 +5,7 @@ recursive-include dependencies *.json *.md
 recursive-include scripts *.py *.sh *.md
 recursive-include tests *.py
 recursive-include src/locomanilab/configs *.yaml
-recursive-include src/locomanilab/runtime *.yaml
+recursive-include src/locomanilab/runtime *.yaml *.urdf
 recursive-include src/locomanilab/benchmark *.yaml
 prune external
 prune .claude

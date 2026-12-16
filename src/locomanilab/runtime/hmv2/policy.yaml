@@ -1,0 +1,7 @@
+controller: holomotion_v2
+model: model_10000.onnx
+urdf: robot.urdf
+link_mode: WholeBody-14
+sha256:
+  model: 6bbefd9efb9a84ab52a86d1985c3fcef3cee1d8a40b14bdb43c0566d311dffda
+  urdf: e8d94fc886fcaf76dd070008ed0617371c9a88b49e3d01c50bda54a7dc53ee05

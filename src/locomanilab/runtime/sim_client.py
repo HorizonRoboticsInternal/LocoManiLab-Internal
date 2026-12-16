@@ -9,16 +9,15 @@ separately-written eval path silently can.
 Two axes, and they are orthogonal:
 
 * ``--backend``  which whole-body controller runs the robot (sonic, amo, heft,
-  scalebfm, almi). It decides the *command space*.
+  scalebfm, almi, holomotion, holomotion_v2). It decides the *command space*.
 * the policy behind ``--host:--port`` -- any gr00t-compatible server (gr00t,
   fastwam, starVLA, pi0.5, PRTS). It must emit that command space,
   which in practice means it was trained on data collected through that same
   backend. The mismatch is caught on the first response, not discovered as a
   robot that stands still.
 
-Everything about talking to the policy and pacing a 2.5 Hz model against a
-50 Hz controller lives in ``sim2real.vla``; this file is the experiment: which
-scene, how many episodes, what counts as a success.
+The HoloMotion V2 driver requests 50 reference rows every 16 ticks at 50 Hz.
+Other controllers use the shared sim2real VLA driver.
 
 Server-free smoke tests, in increasing order of what they prove:
 
@@ -45,7 +44,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--backend", default="sonic",
-                   help="whole-body controller: sonic | amo | heft | scalebfm | almi | holomotion. "
+                   help="whole-body controller: sonic | amo | heft | scalebfm | almi | holomotion | holomotion_v2. "
                         "Must match the backend the training data was collected "
                         "through -- it fixes the action space the policy has to emit.")
     p.add_argument("--policy-config", default=None,
@@ -78,6 +77,7 @@ def parse_args(argv=None):
                         "sim2real default of 20 s is too short for a 4B model's first "
                         "request (CUDA warmup), and a timeout used to kill the whole "
                         "batch instead of one episode.")
+    p.add_argument("--reference-npy", help="HoloMotion v2 replay, 50 Hz [T,79] or [T,87]")
     p.add_argument("--replay-parquet", default=None,
                    help="--policy replay: a collected episode's parquet")
     p.add_argument("--prompt", default=None,
@@ -94,7 +94,7 @@ def parse_args(argv=None):
                         "steps 14/20 succeed, at 1200 a minority of episodes "
                         "finish too late to count. See docs/sim_validation.md.")
     p.add_argument("--control-freq", type=int, default=50)
-    p.add_argument("--inference-rate", type=float, default=2.5,
+    p.add_argument("--inference-rate", type=float, default=None,
                    help="policy re-query rate (Hz). 2.5 is what a PyTorch policy "
                         "server sustains; 10 is for TRT. Too high over-replans -- "
                         "the loop throws away most of each chunk.")
@@ -161,6 +161,10 @@ def parse_args(argv=None):
     p.add_argument("--results-json", default=None, help="write per-episode results here")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
+    if args.inference_rate is None:
+        args.inference_rate = 3.125 if args.backend == "holomotion_v2" else 2.5
+    if args.reference_npy and (args.backend != "holomotion_v2" or args.policy != "replay"):
+        p.error("--reference-npy requires --backend holomotion_v2 --policy replay")
     if args.jitter_seed is not None and args.jitter_seed < 0:
         p.error("--jitter-seed must be nonnegative")
     if args.render_scale < 1:
@@ -334,6 +338,10 @@ def insert_children(parent, source, before_name, at_start=False):
         parent.insert(index + offset, element)
 
 
+def _left_camera(args):
+    return args.backend == "holomotion" or (args.backend == "holomotion_v2" and args.robot == "G1Revo2")
+
+
 def make_env(args, controller_config):
     import robosuite
 
@@ -363,9 +371,9 @@ def make_env(args, controller_config):
         has_renderer=viewer,
         has_offscreen_renderer=True,
         use_camera_obs=True,
-        camera_names=["robot0_hbvcam_left_pinhole" if args.backend == "holomotion" else EGO_CAMERA],
-        camera_heights=(360 if args.backend == "holomotion" else EGO_H) * args.render_scale,
-        camera_widths=(640 if args.backend == "holomotion" else EGO_W) * args.render_scale,
+        camera_names=["robot0_hbvcam_left_pinhole" if _left_camera(args) else EGO_CAMERA],
+        camera_heights=(360 if _left_camera(args) else EGO_H) * args.render_scale,
+        camera_widths=(640 if _left_camera(args) else EGO_W) * args.render_scale,
         render_camera=None,
         control_freq=args.control_freq,
         ignore_done=True,
@@ -1129,6 +1137,31 @@ def _fix_scene_z_fighting(base) -> int:
 
 
 def run(args) -> dict:
+    if args.backend != "holomotion_v2":
+        return _run(args)
+    # This script is also launched by absolute path from a different Python environment.
+    if not __package__:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+    from locomanilab.runtime.hmv2 import PROFILES
+    from locomanilab.runtime.hmv2.backend import register
+    from locomanilab.runtime.hmv2.robots import simulation_robot
+
+    if args.robot not in PROFILES or not args.policy_config:
+        raise ValueError("HoloMotion v2 requires G1FloatingBody or G1Revo2 and an explicit --policy-config")
+    if args.control_freq != 50 or args.inference_rate != 3.125:
+        raise ValueError("HoloMotion v2 requires 50 Hz control and 3.125 Hz reference replanning")
+    if args.ema_alpha != 1 or args.snap_hands is not None or getattr(args, "token_ema_alpha", None) is not None:
+        raise ValueError("HoloMotion v2 does not support EMA or hand snapping")
+    if args.policy == "replay" and (not args.reference_npy or args.replay_parquet):
+        raise ValueError("Use --reference-npy with explicit 50 Hz HoloMotion v2 rows")
+    args.inference_backend = args.inference_backend or "onnx-cpu"
+    args.policy_config = str(pathlib.Path(args.policy_config).resolve())
+    register(args.robot)
+    with simulation_robot(args.robot):
+        return _run(args)
+
+
+def _run(args) -> dict:
     from sim2real.vla import VlaDriver, VlaDriverConfig, build_observation
     from g1_bridge.backends import get_backend_class
 
@@ -1164,33 +1197,43 @@ def run(args) -> dict:
         rnd.install_appearance(base)
         rnd.setup_distractors(base)
 
-    policy = make_policy(args, command_space)
-    # No adapter: actions go straight to composite.set_vla_action() below, so
-    # the backend builds its own adapter with host-side constructor args --
-    # e.g. ref_qpos's frame_builder -- that this client cannot supply. The
-    # driver still validates the policy's action keys against the command space.
-    driver = VlaDriver(
-        policy,
-        command_space=command_space,
-        config=VlaDriverConfig(
-            control_freq=args.control_freq,
-            inference_rate=args.inference_rate,
-            action_horizon=args.action_horizon,
-            ema_alpha=args.ema_alpha,
-            max_latency_skip=args.max_latency_skip,
-            # A simulator is not realtime, so re-planning synchronously costs
-            # nothing and keeps the rollout reproducible. Real deployment is
-            # the case that needs the async worker.
-            async_inference=False,
-        ),
-    )
+    v2 = args.backend == "holomotion_v2"
+    reference_policy = v2 or args.backend == "holomotion"
+    if v2:
+        from locomanilab.runtime.hmv2 import PROFILES, description
+        from locomanilab.runtime.hmv2.driver import ReferenceDriver, LocalReference
+
+        policy = (make_policy(args, command_space) if args.policy == "server"
+                  else LocalReference(args.robot, args.reference_npy))
+        driver = ReferenceDriver(policy, args.robot)
+    else:
+        policy = make_policy(args, command_space)
+        # No adapter: actions go straight to composite.set_vla_action() below, so
+        # the backend builds its own adapter with host-side constructor args --
+        # e.g. ref_qpos's frame_builder -- that this client cannot supply. The
+        # driver still validates the policy's action keys against the command space.
+        driver = VlaDriver(
+            policy,
+            command_space=command_space,
+            config=VlaDriverConfig(
+                control_freq=args.control_freq,
+                inference_rate=args.inference_rate,
+                action_horizon=args.action_horizon,
+                ema_alpha=args.ema_alpha,
+                max_latency_skip=args.max_latency_skip,
+                # A simulator is not realtime, so re-planning synchronously costs
+                # nothing and keeps the rollout reproducible. Real deployment is
+                # the case that needs the async worker.
+                async_inference=False,
+            ),
+        )
 
     save_video = args.render == "video" and bool(args.video_dir)
     if save_video:
         pathlib.Path(args.video_dir).mkdir(parents=True, exist_ok=True)
     print(f"[eval] control {args.control_freq}Hz, inference {args.inference_rate}Hz "
           f"-> re-plan every {driver.replan_steps} steps", flush=True)
-    camera_w, camera_h = (640, 360) if args.backend == "holomotion" else (EGO_W, EGO_H)
+    camera_w, camera_h = (640, 360) if _left_camera(args) else (EGO_W, EGO_H)
     print(f"[eval] camera render {camera_w * args.render_scale}x{camera_h * args.render_scale} "
           f"-> policy {camera_w}x{camera_h} (area scale {args.render_scale}x)", flush=True)
 
@@ -1198,12 +1241,12 @@ def run(args) -> dict:
     results = []
 
     def ego_image(obs) -> np.ndarray:
-        camera = "robot0_hbvcam_left_pinhole" if args.backend == "holomotion" else EGO_CAMERA
+        camera = "robot0_hbvcam_left_pinhole" if _left_camera(args) else EGO_CAMERA
         img = np.ascontiguousarray(obs[f"{camera}_image"][::-1])
-        if args.backend == "holomotion" and args.render_scale != 1:
+        if _left_camera(args) and args.render_scale != 1:
             import cv2
             img = cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA)
-        elif args.backend != "holomotion":
+        elif not _left_camera(args):
             img = _downsample_image(img, args.render_scale)
         return rnd.image(img) if rnd is not None else img
 
@@ -1224,7 +1267,7 @@ def run(args) -> dict:
         composite = env.robots[0].composite_controller  # rebuilt by every reset
         prompt = args.prompt or base.get_ep_meta().get("lang", args.env)
         driver.reset()
-        if args.backend == "holomotion":
+        if reference_policy:
             policy.reset()
         if hasattr(policy, "i"):
             policy.i = 0
@@ -1242,17 +1285,18 @@ def run(args) -> dict:
                 obs = env.step(zero_ac)[0]
                 continue
             try:
-                if args.backend == "holomotion":
+                if reference_policy:
                     body, _ = composite.read_joint_state()
                     hands = composite.read_hand_state()
-                    if hands is None or any(np.shape(hands[k]) != (11,) for k in ("left", "right")):
-                        raise ValueError("HoloMotion requires measured Revo2 hand state")
+                    size = PROFILES[args.robot][2] if v2 else 11
+                    if hands is None or any(np.shape(hands[k]) != (size,) for k in ("left", "right")):
+                        raise ValueError("HoloMotion requires measured hand state matching the selected robot")
                     joints = np.concatenate((body, hands["left"], hands["right"]))
                     quat, _ = composite.read_pelvis_state()
                     pose = np.concatenate((composite.read_root_pos(), quat))
                     request = build_observation(
-                        joint_pos=joints, state_slices={"joints": (0, 51)},
-                        images={"ego_view_left": ego_image(obs)}, prompt=prompt,
+                        joint_pos=joints, state_slices={"joints": (0, len(joints))},
+                        images={"ego_view_left" if _left_camera(args) else "ego_view": ego_image(obs)}, prompt=prompt,
                         extra_state={"base_pose": pose[None, None]},
                     )
                 else:
@@ -1280,7 +1324,7 @@ def run(args) -> dict:
             # this experiment exists to answer, and snapping destroys the
             # evidence.
             if action is not None:
-                if args.backend != "holomotion":
+                if not reference_policy:
                     grip_trace.append(hand_closure(action))
             if args.snap_hands is not None and action is not None:
                 action = snap_hand_action(action, args.snap_hands)
@@ -1320,6 +1364,9 @@ def run(args) -> dict:
                             **({"randomize": rnd.last_episode_info}
                                if rnd is not None and rnd.last_episode_info
                                else {})))
+        if v2:
+            results[-1].update(controller_steps=composite.session.tracking.steps,
+                               final_pelvis_height=float(composite.read_root_pos()[2]))
         flag = "" if genuine or not success else f"  (under --genuine-min-steps {args.genuine_min_steps})"
         gtxt = "  ".join(
             f"{s}: peak={g['peak']:.2f} closed={g['frac_over_half']:.0%} "
@@ -1335,7 +1382,7 @@ def run(args) -> dict:
 
                 tag = "success" if success else ("error" if error else "timeout")
                 vp = pathlib.Path(args.video_dir) / f"{args.env}_{args.backend}_ep{ep+1:03d}_{tag}.mp4"
-                imageio.mimwrite(vp, frames, fps=args.control_freq)
+                imageio.mimwrite(vp, frames, fps=args.control_freq, **({"macro_block_size": 1} if v2 else {}))
             except Exception as exc:
                 print(f"[eval]   video save failed: {exc}")
 
@@ -1356,6 +1403,10 @@ def run(args) -> dict:
                                      jitter_seed=args.jitter_seed),
                    **({"randomize": rnd.describe()} if rnd is not None else {}),
                    results=results)
+    if v2:
+        summary.update(robot=args.robot, robot_description=description(args.robot).name,
+                       controller_sha256=composite.session.tracking.identity,
+                       controller_steps_last_episode=composite.session.tracking.steps)
     print(f"\n[eval] === {args.env} / {args.backend}: success {n_succ}/{n} "
           f"({100.0*n_succ/max(n,1):.0f}%)"
           + (f", genuine {n_genuine}/{n}" if args.genuine_min_steps else "")
@@ -1371,8 +1422,8 @@ def main(argv=None):
     args = parse_args(argv)
     if args.render == "video" and args.video_dir is None:
         args.video_dir = "outputs/vla_eval"
-    run(args)
-    return 0
+    result = run(args)
+    return int(args.backend == "holomotion_v2" and result["errors"] > 0)
 
 
 if __name__ == "__main__":

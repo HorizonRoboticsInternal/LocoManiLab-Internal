@@ -123,6 +123,7 @@ def main():
     parser.add_argument('--runtime-root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=5550)
     parser.add_argument('--seed', type=int)
+    parser.add_argument('--controller', choices=['holomotion_v14', 'holomotion_v2'], default='holomotion_v14')
     args = parser.parse_args()
     native = args.repo / 'projects/holobrain_internal/humanoid/scripts/serve_qwen3_151d_holomotion.py'
     if not native.is_file():
@@ -176,7 +177,7 @@ def main():
                 elif endpoint == 'ping':
                     reply = proc.poll() is None
                 elif endpoint == 'get_modality_config':
-                    reply = {'controller': 'holomotion_v14', 'action_contract': 'holomotion_reference_v1',
+                    reply = {'controller': args.controller, 'action_contract': 'holomotion_reference_v1',
                              'reference_hz': 50, 'execution_steps': 16, 'future_frames': 10, 'info': info}
                 elif endpoint == 'kill':
                     sock.send(mnp.packb(True))

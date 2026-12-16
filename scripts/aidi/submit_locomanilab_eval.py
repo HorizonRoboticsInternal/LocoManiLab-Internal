@@ -113,7 +113,8 @@ def main():
     sources += [
         Path(cfg["policy_config"]),
         Path(cfg["assets_archive"]),
-        Path(cfg["resolved_policy"]["models_dir"]),
+        *(Path(cfg["resolved_policy"][key]) for key in
+          (("model", "urdf") if cfg["backend"] == "holomotion_v2" else ("models_dir",))),
     ]
     if any(
         output.is_relative_to(p.resolve())
@@ -154,7 +155,11 @@ def main():
         cfg[role + "_python_path"] = paths
         cfg[role + "_python"] = "python3"
     policy = yaml.safe_load(Path(cfg["policy_config"]).read_text())
-    policy["models_dir"] = remote["models"]
+    if cfg["backend"] == "holomotion_v2":
+        for key in ("model", "urdf"):
+            policy[key] = remote["models"].rstrip("/") + "/" + Path(policy[key]).name
+    else:
+        policy["models_dir"] = remote["models"]
     (payload / "policy.yaml").write_text(yaml.safe_dump(policy))
     cfg.update(
         job=remote["job"],

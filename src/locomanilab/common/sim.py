@@ -95,6 +95,7 @@ def detect(ctx, conda_env: str = "tele_benchmark", *, backend: str = "sonic",
     client = client_path()
     support.checks.append(("eval client", client.is_file(), str(client)))
     defaults = {
+        "holomotion_v2": "holomotion/v2/policy.yaml",
         "holomotion": "holomotion/v14/policy.yaml",
         "sonic": "sonic/low_latency/g1/policy.yaml", "amo": "amo/policy.yaml",
         "heft": "heft/pmg/policy.yaml", "scalebfm": "scalebfm/humanoid_transformer_m/policy.yaml",
@@ -108,6 +109,10 @@ def detect(ctx, conda_env: str = "tele_benchmark", *, backend: str = "sonic",
     support.runtime_repo = runtime
     source_error = runtime_checkout_error(runtime)
     support.checks.append(("controller source", source_error is None, source_error or str(runtime)))
+    if backend == "holomotion_v2" and not policy_config:
+        support.checks.append(("controller", False, "holomotion_v2 needs --policy-config"))
+        support.ok = False
+        return support
     selected = (ctx.input_path(policy_config) if policy_config else runtime / "checkpoints" / defaults[backend])
     support.checks.append((f"{backend} manifest", selected.is_file(), str(selected)))
     if selected.is_file():
@@ -123,7 +128,11 @@ def detect(ctx, conda_env: str = "tele_benchmark", *, backend: str = "sonic",
             if not all(isinstance(value, str) for value in weights):
                 raise ValueError("model paths must be strings")
             required = [Path(value) if Path(value).is_absolute() else selected.parent / value for value in weights]
-            if backend == "holomotion":
+            if backend == "holomotion_v2":
+                from locomanilab.runtime.hmv2 import check_manifest
+                check_manifest(config)
+                required = [selected.parent / config[key] for key in ("model", "urdf")]
+            elif backend == "holomotion":
                 root = Path(config.get("models_dir", "models"))
                 root = root if root.is_absolute() else selected.parent / root
                 for name in ("velocity_tracking_model", "motion_tracking_model"):
@@ -150,9 +159,12 @@ def detect(ctx, conda_env: str = "tele_benchmark", *, backend: str = "sonic",
         return support
     # Probe the configured checkouts, not a different editable install on sys.path.
     setup = ctx.path("conda_setup")
+    roots = [str(runtime), str(sim_repo)]
+    if backend == "holomotion_v2":
+        roots.append(str(sim_repo / "robosuite_src"))
     ok_env, detail = _conda_run(ctx.conda_root, conda_env,
         "import os, sys; os.environ['PYTHONDONTWRITEBYTECODE']='1'; "
-        f"sys.path[:0] = {[str(runtime), str(sim_repo)]!r}; "
+        f"sys.path[:0] = {roots!r}; "
         "gl=os.environ.setdefault('MUJOCO_GL', 'egl'); "
         "os.environ.setdefault('PYOPENGL_PLATFORM', gl); "
         "import g1_bridge._cuda_order; from robocasa.g1_host import wbt; "
@@ -376,4 +388,6 @@ def build_client_cmd(*, sim_repo: Path, env_name: str, host: str, port: int,
     # An absolute client script does not put its working directory on sys.path.
     # Select configured checkouts before any editable installs in the environment.
     extra_env["PYTHONPATH"] = runtime_pythonpath(sim_repo=sim_repo, runtime_repo=runtime_repo)
+    if backend == "holomotion_v2":
+        extra_env["PYTHONPATH"] = str(sim_repo / "robosuite_src") + os.pathsep + extra_env["PYTHONPATH"]
     return cmd, extra_env
